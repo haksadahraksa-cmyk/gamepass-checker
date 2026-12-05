@@ -15,6 +15,13 @@ async function roblox(step, url, opts) {
   return r.json();
 }
 
+function priceOf(p) {
+  if (p.isForSale === false) return null;
+  const v = [p.price, p.priceInRobux, p.priceInformation && p.priceInformation.defaultPriceInRobux]
+    .find((x) => typeof x === 'number');
+  return v === undefined ? null : v;
+}
+
 export default async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
 
@@ -39,13 +46,15 @@ export default async (req) => {
     let failed = 0, lastCode = 0;
     const lists = await Promise.all(
       games.map((g) =>
-        roblox('passes', `https://games.roblox.com/v1/games/${g.id}/game-passes?limit=100&sortOrder=Asc`)
+        roblox('passes', `https://apis.roblox.com/game-passes/v1/universes/${g.id}/game-passes?passView=Full&pageSize=100`)
           .then((r) =>
-            (r.data || []).map((p) => ({
-              id: p.id,
-              name: p.name,
-              price: typeof p.price === 'number' ? p.price : null,
+            (r.gamePasses || r.data || []).map((p) => ({
+              id: p.id || p.gamePassId,
+              name: p.name || p.displayName,
+              price: priceOf(p),
+              forSale: p.isForSale !== false,
               game: g.name,
+              keys: Object.keys(p).slice(0, 25),
             }))
           )
           .catch((e) => { failed++; lastCode = e.code || 0; return []; })
@@ -53,7 +62,16 @@ export default async (req) => {
     );
     if (failed === games.length) return json({ status: 'error', step: 'passes', code: lastCode }, 502);
 
-    return json({ status: 'ok', username: user.name, games: games.length, passes: lists.flat().slice(0, 200) });
+    const all = lists.flat();
+    if (all.some((p) => p.forSale) && !all.some((p) => p.price !== null)) {
+      return json({ status: 'error', step: 'price', code: 0, keys: all[0].keys }, 502);
+    }
+    return json({
+      status: 'ok',
+      username: user.name,
+      games: games.length,
+      passes: all.slice(0, 200).map(({ keys, forSale, ...p }) => p),
+    });
   } catch (e) {
     return json({ status: 'error', step: e.step || 'network', code: e.code || 0, msg: String(e.message || e).slice(0, 120) }, 502);
   }
